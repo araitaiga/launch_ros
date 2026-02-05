@@ -17,10 +17,13 @@ import sys
 
 from ament_index_python.packages import PackageNotFoundError
 try:
+    import argcomplete
     from argcomplete.completers import FilesCompleter
+    from argcomplete.finders import CompletionFinder
+    ARGCOMPLETE_AVAILABLE = True
 except ImportError:
     # argcomplete is optional
-    pass
+    ARGCOMPLETE_AVAILABLE = False
 try:
     from argcomplete.completers import SuppressCompleter
 except ImportError:
@@ -44,6 +47,36 @@ class SuppressCompleterWorkaround(SuppressCompleter):
     def __call__(self, *args, **kwargs):
         """Make SupressCompleter callable by returning no completions."""
         return ()
+
+
+if ARGCOMPLETE_AVAILABLE:
+    class LaunchCompletionFinder(CompletionFinder):
+        """Custom CompletionFinder that suppresses option completion when waiting for launch_file_name.
+
+        This prevents confusing tab-completion behavior where options like -d are suggested
+        after package_name, even though placing options between positional arguments doesn't work.
+        """
+
+        def _get_option_completions(self, parser, cword_prefix):
+            """Override to suppress option completions when waiting for launch_file_name."""
+            # This is called during collect_completions; check our flag
+            if getattr(self, '_suppress_options', False):
+                return []
+            return super()._get_option_completions(parser, cword_prefix)
+
+        def collect_completions(self, active_parsers, parsed_args, cword_prefix):
+            """Collect completions, suppressing options when launch_file_name is expected."""
+            # Check if we're in the state where package_name is set but launch_file_name is not
+            package_name = getattr(parsed_args, 'package_name', None)
+            launch_file_name = getattr(parsed_args, 'launch_file_name', None)
+
+            # Suppress all option completion (including when typing '-') if waiting for launch_file_name
+            self._suppress_options = (package_name is not None and launch_file_name is None)
+
+            try:
+                return super().collect_completions(active_parsers, parsed_args, cword_prefix)
+            finally:
+                self._suppress_options = False
 
 
 def package_name_or_launch_file_completer(prefix, parsed_args, **kwargs):
@@ -124,6 +157,11 @@ class LaunchCommand(CommandExtension):
         self._option_extensions = get_option_extensions()
         for name in sorted(self._option_extensions.keys()):
             self._option_extensions[name].add_arguments(parser, cli_name)
+
+        # Use custom CompletionFinder to suppress option completion when
+        # waiting for launch_file_name positional argument
+        if ARGCOMPLETE_AVAILABLE:
+            argcomplete.autocomplete = LaunchCompletionFinder(parser)
 
     def main(self, *, parser, args):
         """Entry point for CLI program."""
